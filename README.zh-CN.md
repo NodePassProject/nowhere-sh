@@ -7,7 +7,8 @@
 
 ## 支持范围
 
-脚本新装默认使用 `v3.1.0`。版本列表提供 NW3 Release，以及固定的 NW2 LTS 基线
+普通安装默认选择 GitHub 上最新的 NW3 正式版，查询失败时回退到 `v3.6.1`，不需要
+`jq`。也可用 `--version` 指定版本。版本列表提供 NW3 Release，以及固定的 NW2 LTS 基线
 `v2.2.1`。GitHub 预发布版本标注 `(pre)`，用户可通过编号选择安装；升级时直接回车
 会选择当前协议线中最新的正式版。
 脚本输出 Anywhere 的 `nowhere://` 链接和 Native Vector 的 `vector://` URL。现有稳定版
@@ -178,13 +179,18 @@ Egress 离线时，Portal 不会自动回退为直连。
 
 ## Morph 与升级
 
-`v3.4.0+` 开启 Morph 后，Portal 和 Egress 向导会提供 `chacha`（默认）和
+从 `v3.6.0` 起，新装默认使用 Core Morph 和 AES；升级会保留已有 Morph 设置。
+跨越 v3.6.0 时，UDP 转发格式不兼容，包括走 TLS/TCP 载体的 UDP 流量。切换前请协调
+客户端、Portal 和 Egress；非交互升级或降级需传入 `--allow-udp-breaking-upgrade`。
+从 v3.6.0 升到 v3.6.1 不需要此确认。
+
+`v3.4.0+` 开启 Morph 后，Portal 和 Egress 向导会提供 `chacha` 和
 `aes`。可从菜单第 `6` 项选择版本，也可在安装或重配受支持版本时传入
 `--cipher aes`。Portal、Vector/Anywhere 和 Egress 使用的算法必须一致。
 确认所有对端都支持后再选 `aes`，并重新导入客户端链接。降级到 v3.4.0 以下前，
 先切回 `chacha`。
 
-`v3.5.0+` 开启 Morph 后，还可选 `full`（默认）或 `core`，档位与算法可独立选择。
+`v3.5.0+` 开启 Morph 后，还可选 `full` 或 `core`，档位与算法可独立选择。
 安装或重配受支持版本时也可用 `--grade core`。先确认所有对端都支持 `core`，再切换
 并重新导入客户端链接。降级到 v3.5.0 以下前，先切回 `full`。
 
@@ -196,9 +202,9 @@ NW3 是默认协议线，默认开启 Morph。NW2 与 NW3 的 wire protocol 不�
 需要协调升级客户端和服务端。脚本会在切换时要求明确确认；非交互更新需传入
 `--allow-protocol-breaking-upgrade`。NW3 协议线内不触发跨协议线迁移确认。
 但 Portal 从 `v3.2.0` 起强制要求 Morph TCP 认证前导；跨越此边界前，需要将原生 Vector
-升级至 `v3.1.0+`，并确认 Anywhere 或其他客户端已支持。受影响的安装、重装和升级会要求
+升级至 `v3.1.0+`，并确认 Anywhere 或其他客户端已支持。受影响的重装和升级会要求
 确认，非交互运行需传入 `--allow-prelude-breaking-upgrade`。QUIC 和未开启 Morph 的 TLS
-不受影响；共享密钥、证书和分享链接格式无需迁移。
+不受影响；认证前导的变更本身不需要迁移密钥、证书或链接。
 
 本机 Nowhere 的 TCP Morph 出站连接可通过 `--morph-tcp-prelude fade|low7|full8` 设置前导模式。
 新建 NW3 `v3.0.1+` 配置默认使用 `fade`；NW2 LTS 和 NW3 `v3.0.0` 使用 `full8`，

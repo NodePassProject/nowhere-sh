@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO="NodePassProject/Nowhere"
 SCRIPT_RAW_URL="https://raw.githubusercontent.com/NodePassProject/nowhere-sh/main/nowhere-vps.sh"
-SCRIPT_VERSION="2026.11.26"
+SCRIPT_VERSION="2026.12.7"
 SCRIPT_UPDATE_AVAILABLE_VERSION=""
 SCRIPT_PATH="${BASH_SOURCE[0]:-$0}"
 if command -v readlink >/dev/null 2>&1; then SCRIPT_PATH="$(readlink -f "$SCRIPT_PATH" 2>/dev/null || printf '%s' "$SCRIPT_PATH")"; fi
@@ -18,7 +18,8 @@ if [[ -f /etc/alpine-release ]] || { [[ ! -d /run/systemd/system ]] && command -
   SERVICE_FILE="/etc/init.d/${SERVICE_NAME}"
 fi
 
-DEFAULT_VERSION="v3.1.0"
+DEFAULT_VERSION="v3.6.1"
+UDP_SOCKET_MIN_VERSION="v3.6.0"
 TLS_EGRESS_MIN_VERSION="v3.3.0"
 CIPHER_MIN_VERSION="v3.4.0"
 GRADE_MIN_VERSION="v3.5.0"
@@ -49,6 +50,7 @@ KEY_EXPLICIT=0
 [[ ${NOWHERE_KEY+x} ]] && KEY_EXPLICIT=1
 ALLOW_PROTOCOL_BREAKING_UPGRADE=0
 ALLOW_PRELUDE_BREAKING_UPGRADE=0
+ALLOW_UDP_BREAKING_UPGRADE=0
 ROLE_EXPLICIT=0
 OUT_EXPLICIT=0
 PUBLIC_HOST_EXPLICIT=0
@@ -86,6 +88,7 @@ while [[ $# -gt 0 ]]; do
     --role) NOWHERE_ROLE="${2:?missing --role value}"; ROLE_EXPLICIT=1; shift 2 ;;
     --allow-protocol-breaking-upgrade) ALLOW_PROTOCOL_BREAKING_UPGRADE=1; shift ;;
     --allow-prelude-breaking-upgrade) ALLOW_PRELUDE_BREAKING_UPGRADE=1; shift ;;
+    --allow-udp-breaking-upgrade) ALLOW_UDP_BREAKING_UPGRADE=1; shift ;;
     --out) NOWHERE_OUT="${2:?missing --out value}"; OUT_EXPLICIT=1; shift 2 ;;
     --out-socks) NOWHERE_OUT_SOCKS="${2:?missing --out-socks value}"; shift 2 ;;
     --egress-portal-host) NOWHERE_EGRESS_PORTAL_HOST="${2:?missing --egress-portal-host value}"; shift 2 ;;
@@ -184,6 +187,7 @@ Options:
   --egress-sni name|none --egress-pin sha256|none
   --allow-protocol-breaking-upgrade  Confirm NW2/NW3 cutover after coordinating peers
   --allow-prelude-breaking-upgrade   Confirm Morph TCP clients support authenticated preludes
+  --allow-udp-breaking-upgrade       Confirm coordinated NW3 UDP format change
   --key secret
   --public-host host              Client-facing domain or IP
   --anywhere-sni name|none        NW2 SNI for Anywhere links
@@ -228,6 +232,9 @@ load_config() {
   [[ -f "$CONFIG_FILE" ]] && source "$CONFIG_FILE" || true
   NOWHERE_SERVICE_URL="${NOWHERE_SERVICE_URL:-${NOWHERE_PORTAL:-}}"
   NOWHERE_ROLE_VALUE="${NOWHERE_ROLE_VALUE:-portal}"
+  if uses_udp_socket_format "${NOWHERE_VERSION_VALUE:-}" && [[ -n "$NOWHERE_SERVICE_URL" ]]; then
+    read_nw36_morph_settings
+  fi
 }
 validate_language() { [[ "$1" == zh || "$1" == en ]]; }
 default_language() {
@@ -481,6 +488,7 @@ confirm_prelude_upgrade() {
   else
     warn "Morph TCP now requires authenticated preludes. Native Vector needs 3.1.0+; verify Anywhere support before upgrading."
   fi
+  [[ -n "$current" ]] || return 0
   [[ "$ALLOW_PRELUDE_BREAKING_UPGRADE" -eq 0 ]] || return 0
   [[ "$ASSUME_YES" -eq 0 && -t 0 ]] || die "Confirm compatible Morph TCP clients with --allow-prelude-breaking-upgrade."
   if is_chinese; then read -r -p "确认客户端兼容后，输入 UPGRADE 继续: " answer
@@ -672,12 +680,65 @@ carrier_without_family() {
 supports_tls_egress() { is_nw3_version "$1" && version_at_least "$1" "$TLS_EGRESS_MIN_VERSION"; }
 supports_morph_cipher() { is_nw3_version "$1" && version_at_least "$1" "$CIPHER_MIN_VERSION"; }
 supports_morph_grade() { is_nw3_version "$1" && version_at_least "$1" "$GRADE_MIN_VERSION"; }
+uses_udp_socket_format() { is_nw3_version "$1" && version_at_least "$1" "$UDP_SOCKET_MIN_VERSION"; }
+confirm_udp_format_change() {
+  local current="$1" target="$2" answer old_format=0 new_format=0
+  uses_udp_socket_format "$current" && old_format=1
+  uses_udp_socket_format "$target" && new_format=1
+  [[ "$old_format" != "$new_format" ]] || return 0
+  if is_chinese; then
+    warn "NW3.6 的 UDP 转发格式与旧版不兼容，即使使用 TLS/TCP 载体也一样。请协调客户端、Portal 和 Egress。"
+  else
+    warn "NW3.6 changes UDP forwarding even over TLS/TCP. Coordinate all clients, Portal and Egress."
+  fi
+  [[ -n "$current" && "$ALLOW_UDP_BREAKING_UPGRADE" -eq 0 ]] || return 0
+  [[ "$ASSUME_YES" -eq 0 && -t 0 ]] || die "Confirm the UDP cutover with --allow-udp-breaking-upgrade."
+  if is_chinese; then read -r -p "确认切换，请输入 UPGRADE: " answer || return 1
+  else read -r -p "Type UPGRADE to confirm the UDP cutover: " answer || return 1; fi
+  [[ "$answer" == UPGRADE ]]
+}
+read_nw36_morph_settings() {
+  local item seen_morph=0 seen_cipher=0 seen_grade=0
+  local -a fields=()
+  NOWHERE_MORPH_VALUE=1 NOWHERE_CIPHER_VALUE=aes NOWHERE_GRADE_VALUE=core
+  [[ "$NOWHERE_SERVICE_URL" == *\?* ]] || return 0
+  IFS='&' read -r -a fields <<<"${NOWHERE_SERVICE_URL#*\?}"
+  for item in ${fields[@]+"${fields[@]}"}; do
+    case "$item" in
+      morph=*) if [[ "$seen_morph" == 0 ]]; then NOWHERE_MORPH_VALUE="${item#*=}"; seen_morph=1; fi ;;
+      cipher=*) if [[ "$seen_cipher" == 0 ]]; then NOWHERE_CIPHER_VALUE="${item#*=}"; seen_cipher=1; fi ;;
+      grade=*) if [[ "$seen_grade" == 0 ]]; then NOWHERE_GRADE_VALUE="${item#*=}"; seen_grade=1; fi ;;
+    esac
+  done
+}
+migrate_nw36_morph_url() {
+  local current="$1" target="$2" query separator='?'
+  uses_udp_socket_format "$current" && return 0
+  uses_udp_socket_format "$target" || return 0
+  [[ "${NOWHERE_MORPH_VALUE:-1}" == 1 ]] || return 0
+  [[ "$NOWHERE_SERVICE_URL" != *\?* ]] || separator='&'
+  query="&${NOWHERE_SERVICE_URL#*\?}&"
+  if [[ "$query" != *'&cipher='* ]]; then
+    NOWHERE_SERVICE_URL+="${separator}cipher=${NOWHERE_CIPHER_VALUE:-chacha}"
+    separator='&'
+  fi
+  if [[ "$query" != *'&grade='* ]]; then
+    NOWHERE_SERVICE_URL+="${separator}grade=${NOWHERE_GRADE_VALUE:-full}"
+  fi
+  NOWHERE_PORTAL="$NOWHERE_SERVICE_URL"
+  write_config_assignment NOWHERE_PORTAL "$NOWHERE_PORTAL"
+  write_config_assignment NOWHERE_SERVICE_URL "$NOWHERE_SERVICE_URL"
+}
 nw3_morph_query() {
   local version="$1" morph="$2" cipher="$3" grade="$4"
   printf 'morph=%s' "$morph"
   if [[ "$morph" != 1 ]]; then return 0; fi
-  if [[ "$cipher" == aes ]] && supports_morph_cipher "$version"; then printf '&cipher=aes'; fi
-  if [[ "$grade" == core ]] && supports_morph_grade "$version"; then printf '&grade=core'; fi
+  if uses_udp_socket_format "$version"; then
+    printf '&cipher=%s&grade=%s' "$cipher" "$grade"
+  else
+    if [[ "$cipher" == aes ]] && supports_morph_cipher "$version"; then printf '&cipher=aes'; fi
+    if [[ "$grade" == core ]] && supports_morph_grade "$version"; then printf '&grade=core'; fi
+  fi
 }
 prompt_morph_options() {
   if [[ "$NOWHERE_MORPH" != 1 ]]; then return 0; fi
@@ -1000,8 +1061,12 @@ configure_nw3_values() {
     default_morph=1
   fi
   NOWHERE_MORPH="$default_morph"
-  NOWHERE_CIPHER="${NOWHERE_CIPHER:-${NOWHERE_CIPHER_VALUE:-chacha}}"
-  NOWHERE_GRADE="${NOWHERE_GRADE:-${NOWHERE_GRADE_VALUE:-full}}"
+  local default_cipher=chacha default_grade=full
+  if ! is_nw3_version "${NOWHERE_VERSION_VALUE:-}" && uses_udp_socket_format "$NOWHERE_VERSION"; then
+    default_cipher=aes; default_grade=core
+  fi
+  NOWHERE_CIPHER="${NOWHERE_CIPHER:-${NOWHERE_CIPHER_VALUE:-$default_cipher}}"
+  NOWHERE_GRADE="${NOWHERE_GRADE:-${NOWHERE_GRADE_VALUE:-$default_grade}}"
   NOWHERE_KEY="${NOWHERE_KEY:-${NOWHERE_KEY_VALUE:-$generated_key}}"
   if ! validate_nw3_key "$NOWHERE_KEY"; then
     [[ "$KEY_EXPLICIT" -eq 0 && -n "${NOWHERE_KEY_VALUE:-}" ]] || die "NW3 shared keys must be exactly 32 lowercase hexadecimal characters."
@@ -1537,8 +1602,8 @@ choose_release_version() {
   else
     if is_chinese; then warn "未安装 jq，仅显示内置版本；安装 jq 后可查看远程 Release。"
     else warn "jq is not installed; showing bundled versions only. Install jq to list remote releases."; fi
-    metadata="$(printf '%s\tfalse\n' "$GRADE_MIN_VERSION" "$CIPHER_MIN_VERSION" "$TLS_EGRESS_MIN_VERSION" "$DEFAULT_VERSION")"
-    if is_nw3_version "$preferred" && [[ "$preferred" != "$DEFAULT_VERSION" && "$preferred" != "$TLS_EGRESS_MIN_VERSION" && "$preferred" != "$CIPHER_MIN_VERSION" && "$preferred" != "$GRADE_MIN_VERSION" ]]; then
+    metadata="$(printf '%s\tfalse\n' "$DEFAULT_VERSION" "$GRADE_MIN_VERSION" "$CIPHER_MIN_VERSION" "$TLS_EGRESS_MIN_VERSION" v3.1.0)"
+    if is_nw3_version "$preferred" && [[ $'\n'"${metadata}"$'\n' != *$'\n'"${preferred}"$'\t'* ]]; then
       metadata+=$'\n'"$(printf '%s\tfalse' "$preferred")"
     fi
   fi
@@ -1581,12 +1646,16 @@ install_selected_release() {
 }
 install_all() {
   require_root; require_service_manager; load_config
+  local current=""
   if [[ -x "$BIN_PATH" && -n "${NOWHERE_VERSION_VALUE:-}" ]]; then
+    current="$NOWHERE_VERSION_VALUE"
     require_supported_installed_version "$NOWHERE_VERSION_VALUE"
     confirm_protocol_upgrade "$NOWHERE_VERSION_VALUE" "${NOWHERE_VERSION:-$NOWHERE_VERSION_VALUE}" || return 1
   fi
   configure_values || return 1
-  confirm_prelude_upgrade "${NOWHERE_VERSION_VALUE:-}" "$NOWHERE_VERSION" || return 1
+  if is_chinese; then info "安装版本：$NOWHERE_VERSION"; else info "Selected release: $NOWHERE_VERSION"; fi
+  confirm_udp_format_change "$current" "$NOWHERE_VERSION" || return 1
+  confirm_prelude_upgrade "$current" "$NOWHERE_VERSION" || return 1
   if [[ "$NOWHERE_ROLE" == egress ]] && ! is_nw3_version "$NOWHERE_VERSION"; then die "Egress is available only in NW3."; fi
   if [[ "${jq_offered:-0}" -eq 0 ]]; then offer_jq; fi
   if [[ "$NOWHERE_ROLE" == portal && "${NOWHERE_CLIENT:-$DEFAULT_CLIENT}" != vector ]]; then offer_qrencode; fi
@@ -1594,9 +1663,17 @@ install_all() {
   service_activate
   info "Nowhere service enabled and started."; print_links; print_tls_fingerprint || true
 }
-install_default() { NOWHERE_CLIENT="${NOWHERE_CLIENT:-$DEFAULT_CLIENT}"; [[ "$ROLE_EXPLICIT" -eq 1 ]] || { NOWHERE_ROLE=portal; ROLE_EXPLICIT=1; }; [[ "$VERSION_EXPLICIT" -eq 1 ]] || NOWHERE_VERSION="$DEFAULT_VERSION"; install_all; }
-install_vector() { NOWHERE_CLIENT=vector; [[ "$ROLE_EXPLICIT" -eq 1 ]] || { NOWHERE_ROLE=portal; ROLE_EXPLICIT=1; }; [[ "$VERSION_EXPLICIT" -eq 1 ]] || NOWHERE_VERSION="$DEFAULT_VERSION"; install_all; }
-install_egress() { [[ "$VERSION_EXPLICIT" -eq 1 ]] || NOWHERE_VERSION="$DEFAULT_VERSION"; NOWHERE_ROLE=egress; ROLE_EXPLICIT=1; install_all; }
+select_default_install_version() {
+  [[ "$VERSION_EXPLICIT" -eq 0 ]] || return 0
+  local prefix="https://github.com/${REPO}/releases/tag/" release tag
+  NOWHERE_VERSION="$DEFAULT_VERSION"
+  release="$(curl -fsSIL --connect-timeout 3 --max-time 8 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")" || return 0
+  tag="${release#"$prefix"}"
+  if [[ "$release" == "$prefix"* ]] && is_nw3_version "$tag" && version_at_least "$tag" "$DEFAULT_VERSION"; then NOWHERE_VERSION="$tag"; fi
+}
+install_default() { NOWHERE_CLIENT="${NOWHERE_CLIENT:-$DEFAULT_CLIENT}"; [[ "$ROLE_EXPLICIT" -eq 1 ]] || { NOWHERE_ROLE=portal; ROLE_EXPLICIT=1; }; select_default_install_version; install_all; }
+install_vector() { NOWHERE_CLIENT=vector; [[ "$ROLE_EXPLICIT" -eq 1 ]] || { NOWHERE_ROLE=portal; ROLE_EXPLICIT=1; }; select_default_install_version; install_all; }
+install_egress() { select_default_install_version; NOWHERE_ROLE=egress; ROLE_EXPLICIT=1; install_all; }
 quick_install() { ASSUME_YES=1 install_default; }
 configure_all() { require_root; require_service_manager; load_config; NOWHERE_VERSION="${NOWHERE_VERSION_VALUE:-$DEFAULT_VERSION}"; configure_values || return 1; save_config; write_service; if service_control is-enabled >/dev/null 2>&1; then service_activate; fi; print_links; print_tls_fingerprint || true; }
 update_saved_version() { sed -i.bak "s/^NOWHERE_VERSION_VALUE=.*/NOWHERE_VERSION_VALUE=$(env_quote "$1")/" "$CONFIG_FILE"; rm -f "${CONFIG_FILE}.bak"; }
@@ -1620,7 +1697,7 @@ update_all() {
     selected="$NOWHERE_VERSION"
   else
     preferred="$NW2_LTS_VERSION"; is_nw3_version "$current" && preferred=""
-    if [[ -z "$preferred" ]] && ! command -v jq >/dev/null 2>&1 && version_at_least "$current" "$GRADE_MIN_VERSION"; then preferred="$current"; fi
+    if [[ -z "$preferred" ]] && ! command -v jq >/dev/null 2>&1 && version_at_least "$current" "$DEFAULT_VERSION"; then preferred="$current"; fi
     choose_release_version "$preferred" || return
     selected="$SELECTED_VERSION"
   fi
@@ -1632,6 +1709,7 @@ update_all() {
     die "Switch Morph to chacha before downgrading below v3.4.0."
   fi
   confirm_protocol_upgrade "$current" "$selected" || return
+  confirm_udp_format_change "$current" "$selected" || return 1
   current_nw3=0; selected_nw3=0
   is_nw3_version "$current" && current_nw3=1
   is_nw3_version "$selected" && selected_nw3=1
@@ -1673,9 +1751,10 @@ update_all() {
   NOWHERE_LOG_VALUE="${NOWHERE_LOG_VALUE:-${NOWHERE_LOG:-$DEFAULT_LOG}}"
   NOWHERE_VECTOR_LOG_VALUE="${NOWHERE_VECTOR_LOG_VALUE:-${NOWHERE_VECTOR_LOG:-$DEFAULT_LOG}}"
   normalize_removed_event_logs
-  persist_removed_event_log_migration
   install_binary "$selected"
+  persist_removed_event_log_migration
   persist_shared_key_migration
+  migrate_nw36_morph_url "$current" "$selected"
   update_saved_version "$selected"
   if service_control is-active >/dev/null 2>&1; then service_control restart; fi
   fi

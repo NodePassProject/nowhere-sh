@@ -7,7 +7,9 @@ An interactive deployment and management script for a Linux VPS running
 
 ## Scope
 
-New installs use `v3.1.0` by default. The release picker offers NW3 releases
+Standard installation selects the latest stable NW3 release on GitHub, with
+`v3.6.1` as the fallback if the lookup fails. This does not require `jq`.
+Use `--version` to pin an install. The release picker offers NW3 releases
 and the fixed NW2 LTS baseline `v2.2.1`. GitHub prereleases are labelled `(pre)`
 and can be selected by number. Pressing Enter during an update selects the
 newest formal release on the current protocol line. The
@@ -203,14 +205,21 @@ bindings.
 
 ## Morph and Upgrades
 
-On `v3.4.0+`, the Portal and Egress wizards offer `chacha` (default) or
+Starting with `v3.6.0`, new installations default to Core Morph and AES.
+When upgrading an existing installation, the script preserves its Morph
+settings. The UDP forwarding format changes at v3.6.0, including UDP flows
+carried over TLS/TCP. Coordinate the client, Portal and Egress before crossing
+that boundary. Unattended upgrades or downgrades require
+`--allow-udp-breaking-upgrade`; v3.6.0 to v3.6.1 does not.
+
+On `v3.4.0+`, the Portal and Egress wizards offer `chacha` or
 `aes` when Morph is enabled. Use menu item `6` to select the release, or
 set `--cipher aes` when installing or reconfiguring a compatible version.
 Portal, Vector/Anywhere, and Egress must use the same cipher. Only choose
 `aes` if all peers support it, then reimport the updated client links.
 Switch back to `chacha` before downgrading below v3.4.0.
 
-On `v3.5.0+`, the Morph wizard also offers `full` (default) or `core`.
+On `v3.5.0+`, the Morph wizard also offers `full` or `core`.
 The grade is independent of the cipher; use `--grade core` when installing
 or reconfiguring a compatible release. Select `core` only if every peer
 supports it, then reimport the updated client links. Switch back to `full`
@@ -230,9 +239,9 @@ Releases within the NW3 line do not require the cross-line migration prompt.
 However, Portal v3.2.0+ requires authenticated preludes for Morph TCP. Before
 upgrading across this boundary, update native Vector clients to v3.1.0+ and
 verify support in Anywhere or other clients. The script asks for confirmation
-on affected installs, reinstalls and updates; non-interactive runs require
+on affected reinstalls and updates; non-interactive runs require
 `--allow-prelude-breaking-upgrade`. QUIC and non-Morph TLS are unaffected.
-Shared keys, certificates and share-link formats do not need migration.
+The authenticated Prelude change itself needs no key, certificate or URL migration.
 
 For TCP Morph connections initiated by the local Nowhere process, choose the
 client-side prelude mode with `--morph-tcp-prelude fade|low7|full8`. New NW3
